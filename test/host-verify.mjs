@@ -20,7 +20,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -38,7 +38,18 @@ process.env.DSH_HOME = DSH_HOME
 
 const { apply } = await import(new URL('../lib/index.js', import.meta.url).href)
 const { AccountGlanceService } = await import(new URL('../lib/host/service.js', import.meta.url).href)
-const { beijingDateKey, deepseekModelSpend, deepseekPeriodAt, isDeepSeekRoute, isPublicHoliday } = await import(new URL('../lib/host/pricing.js', import.meta.url).href)
+const {
+  beijingDateKey,
+  beijingDayStart,
+  deepseekModelSpend,
+  deepseekPeriodAt,
+  isDeepSeekModel,
+  isDeepSeekRoute,
+  isPublicHoliday,
+  pricingSourceFor,
+  usageSpend,
+} = await import(new URL('../lib/host/pricing.js', import.meta.url).href)
+const { loadPricingOverride, resetPricingOverrides } = await import(new URL('../lib/host/pricing-override.js', import.meta.url).href)
 const { BUILTIN_HOLIDAYS, holidayDates, loadHolidayOverride, resetHolidays } = await import(new URL('../lib/host/holidays.js', import.meta.url).href)
 const { createLedgerDocument, deserializeLedger, emptyTotals, foldUsage, pruneLedger, summarizeDays, totalTokens } = await import(new URL('../lib/host/ledger.js', import.meta.url).href)
 const { balanceAppliesToRoute, listDeepSeekRoutes, probeBalance, resolveCredential, routeBaseUrl } = await import(new URL('../lib/host/probe.js', import.meta.url).href)
@@ -196,6 +207,78 @@ assert.equal(deepseekModelSpend('deepseek-v4-pro', millionInput, PEAK_AT), 9, 'v
 assert.equal(isDeepSeekRoute('deepseek-official'), true, 'the official route is a DeepSeek route')
 assert.equal(isDeepSeekRoute('ali'), false, 'a DashScope-compatible route is not')
 
+/* Pricing follows the model id, never the provider route that serves it. */
+assert.equal(isDeepSeekModel('deepseek-v4.1-flash-1214'), true, 'a dated flash snapshot is a DeepSeek model')
+assert.equal(isDeepSeekModel('deepseek-v4.1-flash-1017'), true, 'an older flash snapshot is a DeepSeek model')
+assert.equal(isDeepSeekModel('deepseek-v4.1-flash'), true, 'the plain flash id is a DeepSeek model')
+assert.equal(isDeepSeekModel('deepseek-v4-pro-0813'), true, 'a v4-pro id is a DeepSeek model')
+assert.equal(isDeepSeekModel('DeepSeek-V4.1-Flash'), true, 'the match is case-insensitive')
+assert.equal(isDeepSeekModel('qwen3.8-max-0902'), false, 'qwen is not a DeepSeek model')
+assert.equal(isDeepSeekModel('kimi/kimi-k3'), false, 'kimi is not a DeepSeek model')
+assert.equal(isDeepSeekModel('gpt-6-astra'), false, 'gpt is not a DeepSeek model')
+assert.equal(isDeepSeekModel(undefined), false, 'a missing model is not a DeepSeek model')
+
+const DEC_PEAK = Date.parse('2026-12-15T09:00:00+08:00')
+const DEC_NIGHT = Date.parse('2026-12-15T23:00:00+08:00')
+assert.equal(beijingDayStart(Date.parse('2026-12-15T00:30:00+08:00')), Date.parse('2026-12-15T00:00:00+08:00'), 'the Beijing day start is midnight Beijing')
+
+const millionOutput = { ...emptyTotals(), outputTokens: 1_000_000, calls: 1 }
+const millionCacheRead = { ...emptyTotals(), cacheReadTokens: 1_000_000, calls: 1 }
+assert.equal(usageSpend('deepseek-v4.1-flash-1214', millionInput, DEC_PEAK), 2, 'a DeepSeek flash snapshot is priced at the peak list price')
+assert.equal(usageSpend('deepseek-v4.1-flash-1017', millionInput, DEC_NIGHT), 1, 'an older DeepSeek flash snapshot is priced the same off-peak')
+assert.equal(usageSpend('deepseek-v4.1-flash-1214', millionOutput, DEC_PEAK), 8, 'flash output is CNY 8/M at peak')
+assert.equal(usageSpend('deepseek-v4.1-flash-1214', millionCacheRead, DEC_PEAK), 0.04, 'flash cache-hit input is CNY 0.04/M at peak')
+assert.equal(usageSpend('deepseek-v4-pro-0813', millionInput, DEC_PEAK), 9, 'a v4-pro model id takes the pro row')
+assert.equal(usageSpend('deepseek-v4-pro-0813', millionInput, DEC_NIGHT), 4.5, 'pro off-peak is half price')
+assert.equal(usageSpend('qwen3.8-max-0902', millionInput, DEC_PEAK), 0, 'qwen stays unpriced')
+assert.equal(usageSpend('kimi/kimi-k3', millionInput, DEC_PEAK), 0, 'kimi stays unpriced')
+assert.equal(pricingSourceFor('deepseek-v4.1-flash-1214'), 'deepseek', 'any DeepSeek model resolves to the DeepSeek book with no provider argument')
+assert.equal(pricingSourceFor('qwen3.8-max-0902'), undefined, 'a non-DeepSeek model has no book')
+
+/* Model price overrides: <DSH_HOME>/account-glance/pricing.json (CNY / 1M). */
+const PRICE_HOME = mkdtempSync(join(tmpdir(), 'dsag-pricing-'))
+try {
+  const priceFile = join(PRICE_HOME, 'pricing.json')
+  writeFileSync(priceFile, JSON.stringify({
+    models: {
+      'deepseek-v4.1-flash-1214': {
+        cacheHit: { offPeak: 0.01, peak: 0.05 },
+        inputMiss: { offPeak: 1.5, peak: 3 },
+        output: 12,
+      },
+    },
+  }))
+  assert.equal(loadPricingOverride(PRICE_HOME).models, 1, 'one override model is loaded')
+  assert.equal(usageSpend('deepseek-v4.1-flash-1214', millionInput, DEC_PEAK), 3, 'the override peak input price applies')
+  assert.equal(usageSpend('deepseek-v4.1-flash-1214', millionInput, DEC_NIGHT), 1.5, 'the override off-peak input price applies')
+  assert.equal(usageSpend('deepseek-v4.1-flash-1214', millionOutput, DEC_PEAK), 12, 'a flat override number applies to both columns')
+  assert.equal(usageSpend('deepseek-v4.1-flash-1214', millionCacheRead, DEC_PEAK), 0.05, 'the override cache-hit price applies')
+  assert.equal(usageSpend('deepseek-v4.1-flash-1017', millionOutput, DEC_PEAK), 8, 'the override is by exact model id only')
+
+  // A non-DeepSeek model can be added explicitly; its missing fields inherit flash.
+  writeFileSync(priceFile, JSON.stringify({ models: { 'qwen3.8-max-0902': { output: 2 } } }))
+  assert.equal(loadPricingOverride(PRICE_HOME).models, 1, 'an override for a non-DeepSeek id loads')
+  assert.equal(usageSpend('qwen3.8-max-0902', millionOutput, DEC_PEAK), 2, 'the exact overridden model is priced')
+  assert.equal(pricingSourceFor('qwen3.8-max-0902'), 'deepseek', 'an overridden model resolves to the CNY book')
+  assert.equal(usageSpend('qwen3.8-max-0902', millionInput, DEC_PEAK), 2, 'a missing override field inherits the built-in flash row')
+
+  // Malformed / empty files are rejected without replacing the last valid table.
+  writeFileSync(priceFile, '{"models":{"deepseek-v4.1-flash-1214":{"output":{"peak":9}}}}')
+  const half = loadPricingOverride(PRICE_HOME)
+  assert.equal(half.models, 0, 'a pair missing one half is not usable')
+  assert.match(String(half.error), /pricing\.json/, 'the rejection names the file')
+  writeFileSync(priceFile, '{not json')
+  assert.match(String(loadPricingOverride(PRICE_HOME).error), /not readable JSON/, 'malformed JSON is reported, not thrown')
+  assert.equal(usageSpend('qwen3.8-max-0902', millionOutput, DEC_PEAK), 2, 'a rejected file leaves the active override in place')
+
+  resetPricingOverrides()
+  assert.equal(usageSpend('qwen3.8-max-0902', millionOutput, DEC_PEAK), 0, 'reset removes overrides')
+  assert.equal(usageSpend('deepseek-v4.1-flash-1214', millionOutput, DEC_PEAK), 8, 'reset restores the built-in row')
+} finally {
+  resetPricingOverrides()
+  rmSync(PRICE_HOME, { recursive: true, force: true })
+}
+
 /* ------------------------------------------------------------------ *
  * 2. The ledger
  * ------------------------------------------------------------------ */
@@ -347,13 +430,24 @@ ctx.emit('session/event', session, { type: 'assistant/message', data: { usage: {
 const offPeakDay = service.overview().usage.today
 assert.equal(offPeakDay.totals.cost, 3, 'the second call is priced at the off-peak column')
 
-// A route that is not DeepSeek counts tokens but is never priced, so a mixed
-// ledger cannot sum two currencies.
-ctx.emit('session/event', session, { type: 'request/context', data: { provider: 'ali', model: 'deepseek-v4.1-flash' } })
+// A delayed event is bucketed and priced by its own time, not by arrival time.
+Date.now = () => OFF_PEAK_AT // arrival: 2026-10-13 23:00 (off-peak)
+const delayedSession = { id: 'session-delayed-event' }
+ctx.emit('session/event', delayedSession, { type: 'request/header', data: { header: { config: { provider: 'deepseek-official', model: 'deepseek-v4.1-flash' } } } })
+ctx.emit('session/event', delayedSession, { type: 'assistant/message', time: Date.parse('2026-10-14T10:00:00+08:00'), data: { usage: { inputTokens: 1_000_000, outputTokens: 0 } } })
+const afterDelayed = service.overview()
+const delayedDay = afterDelayed.usage.days.find((day) => day.date === '2026-10-14')
+assert.equal(delayedDay?.totals.cost, 2, 'a delayed event is priced by its event time (next-day peak), not by arrival time (off-peak)')
+assert.equal(afterDelayed.usage.days.find((day) => day.date === '2026-10-13').totals.calls, 2, 'the delayed event does not land in the wrong Beijing-day bucket')
+
+// A non-DeepSeek model counts tokens but is never priced — the model decides,
+// not the route.
+ctx.emit('session/event', session, { type: 'request/context', data: { provider: 'ali', model: 'qwen3.8-max-0902' } })
 ctx.emit('session/event', session, { type: 'assistant/message', data: { usage: { inputTokens: 500, outputTokens: 10 } } })
 const mixed = service.overview().usage.today
-assert.equal(mixed.totals.calls, 3, 'the foreign route still counts its call')
-assert.equal(mixed.totals.cost, 3, 'the foreign route adds no cost')
+assert.equal(mixed.totals.calls, 3, 'the non-DeepSeek model still counts its call')
+assert.equal(mixed.totals.cost, 3, 'the non-DeepSeek model adds no cost')
+assert.equal(mixed.unpricedCalls, 1, 'the non-DeepSeek call is reported as unpriced')
 
 // Usage arriving with no route attribution yet is dropped, not guessed.
 const unattributed = {}
@@ -400,6 +494,34 @@ const bareRow = bareService.overview().providers[0]
 assert.equal(bareRow.balance, undefined, 'no credential means no balance')
 assert.equal(bareRow.error, undefined, 'no credential is not a probe failure')
 await bareService.stop()
+
+/* The same DeepSeek model is priced the same on every provider route. */
+const modelOnlyCtx = makeCtx({ ...services })
+stubFetch(PROBE_OK)
+const modelOnlyService = new AccountGlanceService(modelOnlyCtx)
+modelOnlyService.start()
+await modelOnlyService.refresh()
+assert.equal(modelOnlyService.overview().billing.clock, 'deepseek', 'the single DeepSeek list-price clock always applies')
+const modelOnlySession = { id: 'session-model-only-service' }
+Date.now = () => DEC_NIGHT
+modelOnlyCtx.emit('session/event', modelOnlySession, { type: 'request/header', data: { header: { config: { provider: 'ali', model: 'deepseek-v4.1-flash-1214' } } } })
+modelOnlyCtx.emit('session/event', modelOnlySession, { type: 'assistant/message', data: { usage: { inputTokens: 1_000_000, outputTokens: 0 } } })
+assert.equal(modelOnlyService.overview().usage.today.totals.cost, 1, 'ali + DeepSeek flash at 23:00 is priced off-peak (CNY 1)')
+Date.now = () => DEC_PEAK
+modelOnlyCtx.emit('session/event', modelOnlySession, { type: 'request/header', data: { header: { config: { provider: 'vstec', model: 'deepseek-v4.1-flash-1017' } } } })
+modelOnlyCtx.emit('session/event', modelOnlySession, { type: 'assistant/message', data: { usage: { inputTokens: 1_000_000, outputTokens: 0 } } })
+assert.equal(modelOnlyService.overview().usage.today.totals.cost, 3, 'vstec + DeepSeek flash at 09:00 adds the peak price (CNY 2) without any Bailian base URL')
+modelOnlyCtx.emit('session/event', modelOnlySession, { type: 'request/header', data: { header: { config: { provider: 'some-relay', model: 'deepseek-v4-pro-0813' } } } })
+modelOnlyCtx.emit('session/event', modelOnlySession, { type: 'assistant/message', data: { usage: { inputTokens: 1_000_000, outputTokens: 0 } } })
+assert.equal(modelOnlyService.overview().usage.today.totals.cost, 12, 'a relayer serving a v4-pro model gets the pro row (CNY 9 at peak)')
+assert.equal(modelOnlyService.overview().usage.today.unpricedCalls, 0, 'DeepSeek models on any route count as priced')
+modelOnlyCtx.emit('session/event', modelOnlySession, { type: 'request/header', data: { header: { config: { provider: 'ali', model: 'qwen3.8-max-0902' } } } })
+modelOnlyCtx.emit('session/event', modelOnlySession, { type: 'assistant/message', data: { usage: { inputTokens: 500, outputTokens: 10 } } })
+assert.equal(modelOnlyService.overview().usage.today.totals.cost, 12, 'a non-DeepSeek model adds no cost even on ali')
+assert.equal(modelOnlyService.overview().usage.today.unpricedCalls, 1, 'the non-DeepSeek call is reported as unpriced')
+assert.equal(modelOnlyService.overview().billing.clock, 'deepseek', 'the clock stays the DeepSeek official one regardless of route')
+await modelOnlyService.stop()
+Date.now = () => OFF_PEAK_AT
 
 /* Routes: fence, verbs, and the payload the browser reads. */
 
@@ -456,7 +578,7 @@ assert.equal(existsSync(ledgerPath), true, 'the ledger is written under DSH_HOME
 const raw = JSON.parse(readFileSync(ledgerPath, 'utf8'))
 const todayKey = beijingDateKey(PEAK_AT)
 assert.equal(raw.days[todayKey]['deepseek-official']['deepseek-v4.1-flash'].calls, 2, 'the DeepSeek calls are filed under their route')
-assert.equal(raw.days[todayKey].ali['deepseek-v4.1-flash'].calls, 1, 'the foreign route keeps its own bucket')
+assert.equal(raw.days[todayKey].ali['qwen3.8-max-0902'].calls, 1, 'the non-DeepSeek model on ali keeps its own bucket')
 const beforeRestart = service.overview().usage.today.totals
 raw.days['2020-01-01'] = { 'deepseek-official': { 'deepseek-v4.1-flash': { ...emptyTotals(), inputTokens: 1, calls: 1 } } }
 writeFileSync(ledgerPath, JSON.stringify(raw), 'utf8')
@@ -473,6 +595,115 @@ assert.deepEqual(
 )
 await restarted.stop()
 await service.stop()
+
+/* Backfill: today's stored-zero DeepSeek usage is repriced from logs; a partial
+   read still reprices readable buckets, marks the day and retries. */
+const BACKFILL_HOME = mkdtempSync(join(tmpdir(), 'dsag-backfill-'))
+const realHome = process.env.DSH_HOME
+process.env.DSH_HOME = BACKFILL_HOME
+try {
+  const backfillNow = Date.parse('2026-12-15T15:00:00+08:00')
+  Date.now = () => backfillNow
+  for (const name of ['session-backfill-1', 'session-backfill-bad']) {
+    const sessionDir = join(BACKFILL_HOME, 'sessions', 'project-x', name)
+    mkdirSync(sessionDir, { recursive: true })
+    const logPath = join(sessionDir, 'session.v4.jsonl.zstd')
+    writeFileSync(logPath, 'not read by the stub')
+    utimesSync(logPath, backfillNow / 1000, backfillNow / 1000)
+  }
+  mkdirSync(join(BACKFILL_HOME, 'account-glance'), { recursive: true })
+  writeFileSync(join(BACKFILL_HOME, 'account-glance', 'ledger.json'), JSON.stringify({
+    version: 1,
+    days: {
+      '2026-12-15': {
+        ali: {
+          'deepseek-v4.1-flash-1214': {
+            inputTokens: 2_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
+            reasoningTokens: 0, calls: 2, cost: 0,
+          },
+        },
+        vstec: {
+          'deepseek-v4.1-flash-1017': {
+            inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
+            reasoningTokens: 0, calls: 1, cost: 0,
+          },
+        },
+      },
+    },
+  }))
+  const replayEvents = [
+    { type: 'assistant/message', seq: 1, time: Date.parse('2026-12-15T09:00:00+08:00'), data: { message: { source: { kind: 'model', provider: 'ali', model: 'deepseek-v4.1-flash-1214' } }, usage: { inputTokens: 1_000_000 } } },
+    { type: 'assistant/message', seq: 2, time: Date.parse('2026-12-15T23:00:00+08:00'), data: { message: { source: { kind: 'model', provider: 'ali', model: 'deepseek-v4.1-flash-1214' } }, usage: { inputTokens: 1_000_000 } } },
+    { type: 'assistant/message', seq: 3, time: Date.parse('2026-12-14T23:00:00+08:00'), data: { message: { source: { kind: 'model', provider: 'ali', model: 'deepseek-v4.1-flash-1214' } }, usage: { inputTokens: 9_999_999 } } },
+  ]
+  const badEvents = [
+    { type: 'assistant/message', seq: 1, time: Date.parse('2026-12-15T09:00:00+08:00'), data: { message: { source: { kind: 'model', provider: 'vstec', model: 'deepseek-v4.1-flash-1017' } }, usage: { inputTokens: 1_000_000 } } },
+  ]
+  let badReadable = false
+  const backfillCtx = makeCtx({
+    sessionQuery: {
+      observeSession: async (id) => {
+        if (id === 'session-backfill-1') return { events: replayEvents, dispose() {} }
+        if (id === 'session-backfill-bad') {
+          if (!badReadable) throw new Error('session log busy')
+          return { events: badEvents, dispose() {} }
+        }
+        return { events: [], dispose() {} }
+      },
+    },
+  })
+  stubFetch(PROBE_OK)
+  const backfilled = new AccountGlanceService(backfillCtx)
+  backfilled.start()
+  const partial = await backfilled.refresh()
+  assert.equal(partial.usage.today.totals.cost, 3, 'the readable ali bucket is repriced by its own timestamps (peak CNY 2 + off-peak CNY 1)')
+  assert.equal(partial.usage.today.totals.calls, 3, 'a partial read keeps the stored vstec call')
+  assert.equal(partial.usage.today.totals.inputTokens, 3_000_000, 'the replay does not double-count the stored tokens')
+  assert.equal(partial.usage.today.backfill?.complete, false, 'a failed session marks the day partially backfilled')
+  assert.equal(partial.usage.today.backfill?.failedSessions, 1, 'the failed session count is reported')
+  assert.equal(partial.usage.today.backfill?.attempts, 1, 'the first attempt is recorded')
+  assert.ok(backfilled.backfillTimer !== undefined, 'a partial backfill arms a short retry')
+  badReadable = true
+  await backfilled.backfillTodayCost()
+  const recovered = backfilled.overview()
+  assert.equal(recovered.usage.today.totals.cost, 5, 'the retry prices the recovered vstec bucket too (CNY 2)')
+  assert.equal(recovered.usage.today.totals.calls, 3, 'no calls are double-counted across the retry')
+  assert.equal(recovered.usage.today.backfill?.complete, true, 'the day is complete after the retry')
+  assert.equal(recovered.usage.today.backfill?.failedSessions, 0, 'no failed sessions remain')
+  assert.equal(recovered.usage.today.backfill?.attempts, 2, 'the manual retry is the second attempt')
+  assert.equal(backfilled.backfillTimer, undefined, 'the pending retry timer is cleared')
+  assert.equal(recovered.billing.clock, 'deepseek', 'the card clock stays the DeepSeek official list-price clock')
+  await backfilled.stop()
+} finally {
+  process.env.DSH_HOME = realHome
+  Date.now = realNow
+  rmSync(BACKFILL_HOME, { recursive: true, force: true })
+}
+
+/* start() applies <DSH_HOME>/account-glance/pricing.json to live calls. */
+const OVERRIDE_HOME = mkdtempSync(join(tmpdir(), 'dsag-override-'))
+const homeBeforeOverride = process.env.DSH_HOME
+process.env.DSH_HOME = OVERRIDE_HOME
+try {
+  mkdirSync(join(OVERRIDE_HOME, 'account-glance'), { recursive: true })
+  writeFileSync(join(OVERRIDE_HOME, 'account-glance', 'pricing.json'), JSON.stringify({ models: { 'deepseek-v4.1-flash-1214': { output: 20 } } }))
+  const overrideCtx = makeCtx({})
+  stubFetch(PROBE_OK)
+  const overridden = new AccountGlanceService(overrideCtx)
+  overridden.start()
+  await overridden.refresh()
+  const overrideSession = { id: 'session-override' }
+  Date.now = () => DEC_PEAK
+  overrideCtx.emit('session/event', overrideSession, { type: 'request/header', data: { header: { config: { provider: 'ali', model: 'deepseek-v4.1-flash-1214' } } } })
+  overrideCtx.emit('session/event', overrideSession, { type: 'assistant/message', data: { usage: { inputTokens: 0, outputTokens: 1_000_000 } } })
+  assert.equal(overridden.overview().usage.today.totals.cost, 20, 'start() applies the model override file to live calls')
+  await overridden.stop()
+} finally {
+  resetPricingOverrides()
+  process.env.DSH_HOME = homeBeforeOverride
+  Date.now = realNow
+  rmSync(OVERRIDE_HOME, { recursive: true, force: true })
+}
 
 /* ------------------------------------------------------------------ *
  * 5. The host entry point

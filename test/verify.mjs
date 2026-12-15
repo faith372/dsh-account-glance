@@ -123,6 +123,8 @@ function partsOf(node, found = new Set()) {
 
 /** Intervals the card's source loop arms; reset per boot. */
 const intervals = []
+/** Short retry timers the card arms after a failed read; reset per boot. */
+const timeouts = []
 
 /** Capture the one bundle registration. */
 let registration
@@ -135,6 +137,14 @@ const fakeWindow = {
     return 0
   },
   clearInterval: () => {},
+  setTimeout: (callback, ms) => {
+    timeouts.push({ callback, ms, cleared: false })
+    return timeouts.length
+  },
+  clearTimeout: (id) => {
+    const timer = timeouts[id - 1]
+    if (timer !== undefined) timer.cleared = true
+  },
 }
 new Function('window', BUNDLE)(fakeWindow)
 
@@ -205,6 +215,7 @@ async function boot({ getBalance, overview = OVERVIEW, active = 'zh-CN', account
   }
 
   intervals.length = 0
+  timeouts.length = 0
   exported.apply(ctx)
   // Let both one-shot reads settle (account Remote + usage fetch/json).
   await new Promise((resolve) => realSetTimeout(resolve, 5))
@@ -297,7 +308,12 @@ assert.match(text, /个人账户¥9\.99/, 'the API-key probe is the authoritativ
 assert.doesNotMatch(text, /\*/, 'the probe value carries no star marker')
 assert.match(text, /峰时 · 原价/, 'Tuesday 10:00 Beijing is peak')
 assert.match(text, /距转谷 2 小时 0 分/, 'countdown to the 12:00 window close')
-assert.match(text, /今日 ¥1\.82 · 12\.3k tokens · 42 次/, "today's ledger line")
+assert.match(text, /今日 ≈¥1\.82 · 12\.3k tokens · 42 次/, "today's ledger line marks the amount as an estimate")
+const usageCostNode = findNode(element, (node) => node.type === 'b' && node.props?.className === 'dsag-cost')
+assert.ok(usageCostNode !== undefined, 'the money figure is emphasised as its own element')
+assert.equal(textOf(usageCostNode), '≈¥1.82', 'the emphasised node carries exactly the estimate text')
+const usageLineNode = findNode(element, (node) => node.props?.['data-dsh-part'] === 'usage')
+assert.match(usageLineNode.props.className, /\bdsag-usage\b/, 'the priced usage line uses the emphasis styling')
 assert.deepEqual(
   [...partsOf(element)].sort(),
   ['countdown', 'refresh', 'usage'],
@@ -395,6 +411,14 @@ assert.match(servedText, /谷时 · 5 折/, 'a host-supplied holiday renders off
 assert.match(servedText, /距转峰 23 小时 0 分/, 'the countdown skips to the next weekday window')
 Date.now = () => FROZEN
 
+// The DeepSeek official list-price clock always applies: pricing is by model,
+// not by provider route. Its tooltip and the spend's estimate note are present.
+const officialCard = seat.component({ ...share, wide: true })
+const officialClockLine = findNode(officialCard, (node) => typeof node.props?.title === 'string' && node.props.title.includes('DeepSeek 官方'))
+assert.ok(officialClockLine !== undefined, 'the clock line names the DeepSeek list-price source on hover')
+const usageLine = findNode(officialCard, (node) => node.props?.['data-dsh-part'] === 'usage')
+assert.match(usageLine.props.title, /估算/, 'the spend carries an estimate note on hover')
+
 /* ------------------------------------------------------------------ *
  * 4. Degraded sources
  * ------------------------------------------------------------------ */
@@ -440,11 +464,19 @@ assert.match(renderText(stalled), /读取失败/, 'the headline leaves the loadi
 
 // The ledger line survives a balance failure.
 const ledgerKept = await boot({ getBalance: () => { throw new Error('platform down') }, overview: { providers: [], usage: OVERVIEW.usage } })
-assert.match(renderText(ledgerKept), /今日 ¥1\.82/, 'the ledger line survives a balance failure')
+assert.match(renderText(ledgerKept), /今日 ≈¥1\.82/, 'the ledger line survives a balance failure')
 
 // A usage host that is off (404) drops the ledger line instead of erroring.
 const noUsage = await boot({ usageStatus: 404 })
 assert.match(renderText(noUsage), /今日用量不可用/, 'a missing usage host reads as unavailable, not as an error')
+assert.equal(timeouts.length, 1, 'a failed read arms one short retry timer')
+assert.deepEqual([timeouts[0].ms, timeouts[0].cleared], [2000, false], 'the first retry is 2 seconds and still pending')
+// Simulate the host becoming ready: the retry recovers the card without waiting 60 s.
+globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => OVERVIEW })
+timeouts[0].callback()
+await new Promise((resolve) => realSetTimeout(resolve, 5))
+assert.match(renderText(noUsage), /个人账户¥9\.99/, 'the short retry recovers the headline once the host answers')
+assert.match(renderText(noUsage), /今日 ≈¥1\.82 · 12\.3k tokens · 42 次/, 'the short retry recovers the ledger line')
 // A usage host that fails outright reads the same way.
 const badUsage = await boot({ usageStatus: 500 })
 assert.match(renderText(badUsage), /今日用量不可用/, 'a failing usage host reads as unavailable')
@@ -459,7 +491,7 @@ assert.deepEqual(
   ['api/dsh-account-glance/overview', 'api/dsh-usage/overview'],
   'a missing own host route falls back to the dsh-usage overview',
 )
-assert.match(renderText(hostFallback), /今日 ¥1\.82 · 12\.3k tokens · 42 次/, 'the fallback source still renders the ledger line')
+assert.match(renderText(hostFallback), /今日 ≈¥1\.82 · 12\.3k tokens · 42 次/, 'the fallback source still renders the ledger line')
 assert.match(renderText(hostFallback), /个人账户¥9\.99/, 'the fallback probe still carries the headline')
 
 // An empty day reports no usage rather than a zero-cost line.
@@ -475,14 +507,52 @@ const stringCost = await boot({
     usage: { today: { date: '2026-10-13', totals: { ...OVERVIEW.usage.today.totals, cost: '1.82' }, providers: [] }, days: [] },
   },
 })
-assert.match(renderText(stringCost), /今日 ¥1\.82 · 12\.3k tokens · 42 次/, 'a string cost is coerced, not fatal')
+assert.match(renderText(stringCost), /今日 ≈¥1\.82 · 12\.3k tokens · 42 次/, 'a string cost is coerced, not fatal')
+
+// Usage with no built-in price is visibly named, not shown as a zero amount.
+const unpriced = await boot({
+  overview: {
+    providers: OVERVIEW.providers,
+    usage: { today: { date: '2026-10-13', totals: { ...OVERVIEW.usage.today.totals, cost: 0 }, unpricedCalls: 42, providers: [] }, days: [] },
+  },
+})
+assert.match(renderText(unpriced), /今日 12\.3k tokens · 42 次 · 未计价/, 'unpriced usage says so on the line itself')
+
+// When only part of the day is priced the amount is marked as a lower bound.
+const partiallyPriced = await boot({
+  overview: {
+    providers: OVERVIEW.providers,
+    usage: { today: { date: '2026-10-13', totals: OVERVIEW.usage.today.totals, unpricedCalls: 3, providers: [] }, days: [] },
+  },
+})
+const partialText = renderText(partiallyPriced)
+assert.match(partialText, /今日 ≥¥1\.82 · 12\.3k tokens · 42 次/, 'partly priced usage marks the amount as a lower bound')
+const partialLine = findNode(partiallyPriced.seats[0].component({ ...partiallyPriced.seats[0].options.inject(), wide: true }), (node) => node.props?.['data-dsh-part'] === 'usage')
+assert.match(partialLine.props.title, /下限/, 'the partial amount explains the lower bound on hover')
+
+// A partially backfilled day says so on hover (the agent reads it from the host).
+const partialBackfill = await boot({
+  overview: {
+    providers: OVERVIEW.providers,
+    usage: {
+      today: { ...OVERVIEW.usage.today, backfill: { complete: false, failedSessions: 1, attempts: 1 } },
+      days: [],
+    },
+  },
+})
+const partialBackfillLine = findNode(
+  partialBackfill.seats[0].component({ ...partialBackfill.seats[0].options.inject(), wide: true }),
+  (node) => node.props?.['data-dsh-part'] === 'usage',
+)
+assert.match(partialBackfillLine.props.title, /部分会话日志暂时未读到/, 'a partial backfill is marked in the usage tooltip')
+assert.match(renderText(partialBackfill), /今日 ≈¥1\.82/, 'a partial backfill still renders the amount it has')
 
 // English copy follows the active locale.
 const english = await boot({ active: 'en-US' })
 const englishText = renderText(english)
 assert.match(englishText, /Account/, 'english headline')
 assert.match(englishText, /(Peak|Off-peak)/, 'english period badge')
-assert.match(englishText, /Today ¥1\.82 · 12\.3k tokens · 42 calls/, 'english ledger line')
+assert.match(englishText, /Today ≈¥1\.82 · 12\.3k tokens · 42 calls/, 'english ledger line')
 
 Date.now = realNow
 
