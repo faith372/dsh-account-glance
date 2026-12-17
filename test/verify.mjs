@@ -379,6 +379,41 @@ assert.ok(accountPath.identities[0].version.length > 0, 'a version must be prese
 assert.match(renderText(accountPath), /个人账户¥11\.74/, 'the account wallet carries the headline when there is no probe')
 
 /* ------------------------------------------------------------------ *
+ * 2c. The card's state colour and countdown-only design
+ * ------------------------------------------------------------------ */
+
+/** Find the card root (the element carrying the plugin's data attribute). */
+function findCardRoot(node) {
+  return findNode(node, (candidate) => Object.prototype.hasOwnProperty.call(candidate.props ?? {}, 'data-dsh-account-glance'))
+}
+
+/** Check that both billing modes keep the clock without a progress bar. */
+function readStateLook(node) {
+  const root = findCardRoot(node)
+  assert.ok(root !== undefined, 'the rendered card carries its root data attribute')
+  assert.equal(findNode(node, n => /dsag-meter/.test(n.props?.className) || n.props?.role === 'progressbar'), undefined)
+  const head = findNode(node, n => n.props?.className === 'dsag-head')
+  assert.ok(findNode(head, n => n.props?.['data-dsh-part'] === 'refresh'), 'refresh sits beside the balance')
+  assert.ok(findNode(node, n => n.props?.['data-dsh-part'] === 'countdown'))
+  assert.doesNotMatch(findNode(node, n => n.props?.className === 'dsag-line dsag-clock').props.title, /[0-9]%/)
+  return { className: root.props.className }
+}
+
+const peakLook = readStateLook(element)
+assert.match(peakLook.className, /\bdsag-card--peak\b/, 'peak gets its own state surface class')
+
+const offPeakAt = Date.parse('2026-10-13T12:30:00+08:00')
+Date.now = () => offPeakAt
+const offPeakLook = readStateLook(seat.component({ ...share, wide: true }))
+assert.match(offPeakLook.className, /\bdsag-card--off\b/, 'off-peak gets its own state surface class')
+
+const weekendAt = Date.parse('2026-10-10T10:00:00+08:00')
+Date.now = () => weekendAt
+const weekendLook = readStateLook(seat.component({ ...share, wide: true }))
+assert.match(weekendLook.className, /\bdsag-card--off\b/, 'weekends keep the off-peak surface')
+Date.now = () => FROZEN
+
+/* ------------------------------------------------------------------ *
  * 3. The peak / off-peak clock across every boundary shape
  * ------------------------------------------------------------------ */
 

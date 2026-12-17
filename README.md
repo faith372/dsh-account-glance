@@ -3,9 +3,9 @@
 English | [中文](README.zh.md)
 
 <p align="center">
-  <img src="assets/card.png" alt="The three-line glance card: account balance, peak / off-peak countdown, and today's estimated spend, tokens and calls" width="264">
+  <img src="assets/card.png" alt="The three-line glance card: account balance, peak / off-peak countdown, and today's estimated spend, tokens and calls" width="624">
   <br>
-  <sub>The live card: probed balance, Beijing peak / off-peak clock, and today's ledger.</sub>
+  <sub>Off-peak and peak rates in light and dark themes. All figures are examples.</sub>
 </p>
 
 A three-line glance card for the DSH Web GUI, seated **directly above** the sidebar's bottom-left
@@ -13,9 +13,9 @@ A three-line glance card for the DSH Web GUI, seated **directly above** the side
 
 | Line | Content |
 | --- | --- |
-| 1 | DeepSeek **account balance** — probed from `/user/balance` with the host-held API key; hover names the source |
+| 1 | DeepSeek **account balance** — probed from `/user/balance` with the host-held API key; hover names the source. The refresh button at the top right requests a new probe |
 | 2 | **Peak / off-peak** billing period, with a live countdown to the next flip and the discount in effect — DeepSeek's official list-price clock, Beijing time; hover explains it |
-| 3 | **Today's estimated spend / tokens / calls**, plus a **manual refresh** button that forces one fresh probe |
+| 3 | **Today's estimated spend / tokens / calls** |
 
 Pricing follows the **model only**, never the provider route: the same model costs the same on `ali`,
 `vstec`, or `deepseek-official`. A model id containing `deepseek` (case-insensitive) uses DeepSeek's

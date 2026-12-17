@@ -3,18 +3,18 @@
 [English](README.md) | 中文
 
 <p align="center">
-  <img src="assets/card.png" alt="三行速览卡：账户余额、峰谷倒计时、今日估算消费与 tokens 和调用次数" width="264">
+  <img src="assets/card.png" alt="三行速览卡：账户余额、峰谷倒计时、今日估算消费与 tokens 和调用次数" width="624">
   <br>
-  <sub>实际卡片：探测余额、北京时间的峰谷时钟、今日账本。</sub>
+  <sub>浅色与深色主题下的谷时和峰时卡片。图中金额与用量均为示例。</sub>
 </p>
 
 DSH Web GUI 的侧栏速览卡，坐在侧栏最底部「个人账户 / 设置」那一行的**正上方**，三行显示：
 
 | 行 | 内容 |
 | --- | --- |
-| 1 | DeepSeek **账户余额**（用宿主持有的 API Key 探测 `/user/balance`；悬停显示来源） |
+| 1 | DeepSeek **账户余额**（用宿主持有的 API Key 探测 `/user/balance`；悬停显示来源），右上角可手动刷新 |
 | 2 | **峰 / 谷**计价时段 + 距下次切换的**倒计时** + 当前折扣（DeepSeek 官方刊例口径，北京时间；悬停可看说明） |
-| 3 | **今日估算消费 / tokens / 调用次数**，右下角**手动刷新**按钮可强制跑一轮新探测 |
+| 3 | **今日估算消费 / tokens / 调用次数** |
 
 计价只看**模型**，不看模型供应商 / 路由：`ali`、`vstec`、`deepseek-official` 上同一个模型按同一张表。模型 id 含 `deepseek`（不区分大小写）就用 DeepSeek 公开的 CNY 价表——flash 及一般 DeepSeek 模型走 flash 行，含 `v4-pro` 的走 v4-pro 行；`qwen`、`kimi`、`gpt` 等非 DeepSeek 模型不计价。
 
