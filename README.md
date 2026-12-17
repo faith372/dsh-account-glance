@@ -3,26 +3,26 @@
 English | [中文](README.zh.md)
 
 <p align="center">
-  <img src="assets/card.png" alt="The three-line glance card: account balance, peak / off-peak countdown, and today's estimated spend, tokens and calls" width="624">
+  <img src="assets/card.png" alt="Two-column account card in light and dark themes, with a green off-peak background and an amber peak background" width="624">
   <br>
   <sub>Off-peak and peak rates in light and dark themes. All figures are examples.</sub>
 </p>
 
-A three-line glance card for the DSH Web GUI, seated **directly above** the sidebar's bottom-left
-**account / Settings** row:
+The card sits directly above **Account / Settings** in the DSH Web GUI sidebar.
+A soft green background indicates off-peak pricing. Amber indicates peak pricing.
 
-| Line | Content |
+| Area | Content |
 | --- | --- |
-| 1 | DeepSeek **account balance** — probed from `/user/balance` with the host-held API key; hover names the source. The refresh button at the top right requests a new probe |
-| 2 | **Peak / off-peak** billing period, with a live countdown to the next flip and the discount in effect — DeepSeek's official list-price clock, Beijing time; hover explains it |
-| 3 | **Today's estimated spend / tokens / calls** |
+| Left | **DeepSeek balance** from `/user/balance` using the host-held API key. Hover over the amount to see the source or use the refresh button beside the account label to request a new probe. |
+| Right | **Current rate and countdown** to the next switch, based on Beijing time. Hover for the scheduling rules. |
+| Bottom | **Today's estimated spend**, token count and calls. |
 
 Pricing follows the **model only**, never the provider route: the same model costs the same on `ali`,
 `vstec`, or `deepseek-official`. A model id containing `deepseek` (case-insensitive) uses DeepSeek's
 published CNY table — flash and other DeepSeek models take the flash row, ids containing `v4-pro` take
 the v4-pro row; non-DeepSeek models (`qwen`, `kimi`, `gpt`, ...) are not priced.
 
-The second line's clock is DeepSeek's official schedule (Beijing time, UTC+8 all year): **peak** is
+The countdown follows DeepSeek's official schedule (Beijing time, UTC+8 all year): **peak** is
 Monday–Friday `09:00–12:00` and `14:00–18:00` at full price; **every other hour** (nights and weekends)
 plus **every Chinese statutory public holiday in full** is billed at **50% off**. Flash list prices are
 cache-miss input 1 / 2, cache hit 0.02 / 0.04, output 4 / 8 CNY per million tokens (off-peak / peak).
