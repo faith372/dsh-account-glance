@@ -34,7 +34,7 @@ The countdown switches to seconds for the final minute.
 
 ## Install
 
-Needs **DSH 0.2.0-rc.1 or newer**. No other plugin, no dependencies, no build step.
+Needs **DSH 0.2.0-rc.1 or newer**. v1.6.4 supports the DSH 0.4.x compatibility check and the host’s React 18.2+ or 19 runtime. No other plugin, no dependencies, no build step.
 
 ```bash
 git clone https://github.com/faith372/dsh-account-glance.git

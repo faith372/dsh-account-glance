@@ -24,7 +24,7 @@
 
 ## 安装
 
-需要 **DSH 0.2.0-rc.1 或更高**。不依赖其它插件，无额外依赖，也没有构建步骤。
+需要 **DSH 0.2.0-rc.1 或更高**。v1.6.4 同时声明支持宿主提供的 React 18.2+ 和 19，适配 DSH 0.4.x 的版本检查。不依赖其它插件，无额外依赖，也没有构建步骤。
 
 ```bash
 git clone https://github.com/faith372/dsh-account-glance.git

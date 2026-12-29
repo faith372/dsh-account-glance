@@ -31,6 +31,13 @@ const BUNDLE = readFileSync(join(here, '..', 'lib', 'client.js'), 'utf8')
 const PACKAGE_NAME = 'dsh-account-glance'
 const SEAT = 'sidebar.footer.action'
 
+// DSH 0.4 reads the top-level range. Keep the legacy declaration in sync.
+const manifest = JSON.parse(readFileSync(join(here, '..', 'package.json'), 'utf8'))
+assert.equal(manifest.engines.dsh, '>=0.2.0-rc.1')
+assert.equal(manifest.dsh.engines.dsh, manifest.engines.dsh)
+assert.equal(manifest.peerDependencies.react, '^18.2.0 || ^19.0.0')
+assert.equal(manifest.peerDependenciesMeta.react.optional, true)
+
 /** Captured before any stubbing so the harness's own waits keep working. */
 const realSetTimeout = globalThis.setTimeout
 
